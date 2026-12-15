@@ -1,0 +1,77 @@
+#!/usr/bin/env sh
+# Husky pre-commit hook: bump the semver version for the commit being created.
+#
+# Every commit bumps the version (patch by default) in:
+#   - public_html/includes/modules/jobs/job_trustpilot.inc.php  ($version)
+#   - public_html/vmods/trustpilot_reviews_box.xml              (<version>)
+#   - package.json                                              ("version")
+# The bumped files are staged into the commit, so HEAD's version always
+# matches the version the pre-push hook will tag and release on `git push`.
+#
+# Bump level: patch (default). Set RELEASE_MINOR=1 or RELEASE_MAJOR=1 in the
+# environment of `git commit` to bump minor/major instead (from the higher of
+# the current file version and the latest tag). A manually bumped file version
+# (higher than the latest tag) is respected as-is, which also makes amending
+# an unpublished commit safe (no double bump). Note: amending an already
+# published commit still bumps - use HUSKY_SKIP_RELEASE=1 to avoid that.
+#
+# Skipped for: merges, HUSKY_SKIP_RELEASE=1, CI environments, and when the
+# version files have uncommitted changes.
+
+[ -n "${HUSKY_SKIP_RELEASE:-}" ] && exit 0
+[ -n "${CI:-}" ] && exit 0
+
+git_dir=$(git rev-parse --git-dir 2>/dev/null) && [ ! -f "$git_dir/MERGE_HEAD" ] || exit 0
+
+version_files="public_html/includes/modules/jobs/job_trustpilot.inc.php public_html/vmods/trustpilot_reviews_box.xml package.json"
+module_file="public_html/includes/modules/jobs/job_trustpilot.inc.php"
+
+[ -f "$module_file" ] || exit 0
+
+if [ -n "$(git diff --name-only -- $version_files)" ]; then
+  echo "husky pre-commit: uncommitted changes in version files - skipping version bump." >&2
+  exit 0
+fi
+
+current=$(sed -n "s/.*public \\\$version = '\([0-9.]*\)'.*/\1/p" "$module_file" | head -n 1)
+[ -n "$current" ] || current="0.0.0"
+
+latest_tag=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1)
+latest=${latest_tag#v}
+[ -n "$latest" ] || latest="0.0.0"
+
+split3() { _a=${1%%.*}; _r=${1#*.}; _b=${_r%%.*}; _c=${_r#*.}; }
+gt() {
+  split3 "$1"; _x="$_a $_b $_c"
+  split3 "$2"; _y="$_a $_b $_c"
+  set -- $_x; _x1=$1; _x2=$2; _x3=$3
+  set -- $_y; _y1=$1; _y2=$2; _y3=$3
+  [ "$_x1" -gt "$_y1" ] && return 0
+  [ "$_x1" -lt "$_y1" ] && return 1
+  [ "$_x2" -gt "$_y2" ] && return 0
+  [ "$_x2" -lt "$_y2" ] && return 1
+  [ "$_x3" -gt "$_y3" ]
+}
+maxv() { gt "$1" "$2" && echo "$1" || echo "$2"; }
+bump_patch() { split3 "$1"; echo "$_a.$_b.$((_c + 1))"; }
+bump_minor() { split3 "$1"; echo "$_a.$((_b + 1)).0"; }
+bump_major() { split3 "$1"; echo "$((_a + 1)).0.0"; }
+replace_in_file() { sed -i.bak "$1" "$2" && rm -f "$2.bak"; }
+
+base=$(maxv "$current" "$latest")
+if [ -n "${RELEASE_MAJOR:-}" ]; then
+  next=$(bump_major "$base")
+elif [ -n "${RELEASE_MINOR:-}" ]; then
+  next=$(bump_minor "$base")
+elif gt "$current" "$latest"; then
+  exit 0 # manual bump (or first commit): already ahead of the latest tag
+else
+  next=$(bump_patch "$latest")
+fi
+
+replace_in_file "s/\\\$version = '[0-9.]*'/\\\$version = '$next'/" "$module_file"
+replace_in_file "s|<version>[0-9.]*</version>|<version>$next</version>|" public_html/vmods/trustpilot_reviews_box.xml
+replace_in_file "s/\"version\": \"[0-9.]*\"/\"version\": \"$next\"/" package.json
+
+git add $version_files
+exit 0

@@ -157,6 +157,20 @@ files and the vmod XML if you no longer want them.
 | `includes/templates/default.catalog/views/box_trustpilot_reviews.inc.php` | Box template |
 | `vmods/trustpilot_reviews_box.xml` | Injects the box into the default homepage |
 
+## Releases
+
+Releases are automated with Husky hooks (run `npm install` once per clone
+to activate them; `gh` must also be installed and authenticated):
+
+- `.husky/pre-commit` bumps the semver version in the module source, the
+  vmod XML and `package.json` on every commit (patch by default). Use
+  `RELEASE_MINOR=1 git commit ...` or `RELEASE_MAJOR=1 git commit ...` for a
+  minor/major bump, or `HUSKY_SKIP_RELEASE=1 git commit ...` to commit
+  without bumping.
+- `.husky/pre-push` tags HEAD (`vX.Y.Z`) and creates the GitHub release via
+  `gh release create` on every push, provided the version is ahead of the
+  latest tag.
+
 ## Development
 
 `tests/` contains a smoke-test harness (stubbed LiteCart classes + real

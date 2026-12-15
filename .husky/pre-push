@@ -1,0 +1,105 @@
+#!/usr/bin/env sh
+# Husky pre-push hook: create a semver release on GitHub for every push.
+#
+# The pre-commit hook keeps the version in the source files bumped, so on
+# push this hook simply:
+#   1. reads the version from the module source at HEAD
+#   2. if it is ahead of the latest tag, creates an annotated tag vX.Y.Z
+#   3. pushes the tag (only the tag - the user's own push delivers the branch,
+#      so the outer `git push` still succeeds cleanly)
+#   4. creates the GitHub release with `gh release create`
+#
+# A pre-push (not pre-commit) hook is used for the release itself because
+# `gh release create` needs the commit to exist on GitHub.
+#
+# Skips (plain push proceeds) when: HEAD is not ahead of the latest tag, the
+# current branch is not being pushed, `gh` is unavailable/unauthenticated,
+# HUSKY_SKIP_RELEASE=1 is set, or in CI environments.
+
+[ -n "${HUSKY_GIT_PUSH_IN_PROGRESS:-}" ] && exit 0   # recursion guard for our inner tag push
+[ -n "${HUSKY_SKIP_RELEASE:-}" ] && exit 0
+[ -n "${CI:-}" ] && exit 0
+
+current_branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null) || exit 0
+[ -n "$current_branch" ] || exit 0
+
+# Read the refs being pushed from stdin: <local ref> <local sha> <remote ref> <remote sha>
+push_current=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ "$local_ref" = "refs/heads/$current_branch" ] && [ "$local_sha" != "$remote_sha" ]; then
+    push_current=1
+  fi
+done
+[ "$push_current" = 1 ] || exit 0
+
+if ! command -v gh >/dev/null 2>&1 || ! gh auth status >/dev/null 2>&1; then
+  echo "husky pre-push: gh CLI unavailable or not authenticated - skipping release creation." >&2
+  exit 0
+fi
+
+remote=$(git config "branch.$current_branch.remote" 2>/dev/null || echo origin)
+[ -n "$remote" ] || remote=origin
+
+module_file="public_html/includes/modules/jobs/job_trustpilot.inc.php"
+current=$(git show "HEAD:$module_file" 2>/dev/null | sed -n "s/.*public \\\$version = '\([0-9.]*\)'.*/\1/p" | head -n 1)
+[ -n "$current" ] || exit 0
+
+latest_tag=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1)
+latest=${latest_tag#v}
+[ -n "$latest" ] || latest="0.0.0"
+
+split3() { _a=${1%%.*}; _r=${1#*.}; _b=${_r%%.*}; _c=${_r#*.}; }
+gt() {
+  split3 "$1"; _x="$_a $_b $_c"
+  split3 "$2"; _y="$_a $_b $_c"
+  set -- $_x; _x1=$1; _x2=$2; _x3=$3
+  set -- $_y; _y1=$1; _y2=$2; _y3=$3
+  [ "$_x1" -gt "$_y1" ] && return 0
+  [ "$_x1" -lt "$_y1" ] && return 1
+  [ "$_x2" -gt "$_y2" ] && return 0
+  [ "$_x2" -lt "$_y2" ] && return 1
+  [ "$_x3" -gt "$_y3" ]
+}
+
+if ! gt "$current" "$latest"; then
+  echo "husky pre-push: version $current is not ahead of $latest - no release created." >&2
+  exit 0
+fi
+
+tag="v$current"
+
+if git rev-parse -q --verify "refs/tags/$tag" >/dev/null 2>&1; then
+  # Local tag exists already (e.g. retry after a failed push): reuse it if it
+  # points at HEAD, otherwise drop the stale local tag and retag.
+  if [ "$(git rev-list -n 1 "$tag")" != "$(git rev-parse HEAD)" ]; then
+    git tag -d "$tag" >/dev/null 2>&1
+    git tag -a "$tag" -m "Release $tag"
+  fi
+else
+  git tag -a "$tag" -m "Release $tag" || {
+    echo "husky pre-push: could not create tag $tag - aborting push." >&2
+    exit 1
+  }
+fi
+
+if ! HUSKY_GIT_PUSH_IN_PROGRESS=1 git push "$remote" "$tag"; then
+  echo "husky pre-push: push of tag $tag failed - aborting (fix the error and push again to resume)." >&2
+  exit 1
+fi
+
+if [ "$latest" != "0.0.0" ]; then
+  range="v$latest..HEAD"
+else
+  range="HEAD"
+fi
+notes=$(git log "$range" --pretty=format:'- %s (%h)' --no-merges)
+[ -n "$notes" ] || notes="Release $tag"
+
+if gh release create "$tag" --title "$tag" --notes "$notes"; then
+  echo "husky pre-push: created GitHub release $tag"
+else
+  echo "husky pre-push: WARNING - tag $tag was pushed but 'gh release create' failed." >&2
+  echo "Create the release manually with: gh release create $tag --title $tag" >&2
+fi
+
+exit 0
