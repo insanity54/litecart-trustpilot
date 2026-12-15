@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Trustpilot Reviews Box - Homepage
+  Injects the Trustpilot reviews box into the default catalogue homepage
+  template, right after the "Latest Products" box.
+
+  If you use a custom template, add this line to your homepage template
+  (includes/templates/<your_template>/pages/index.inc.php) instead:
+
+    <?php include vmod::check(FS_DIR_APP . 'includes/boxes/box_trustpilot_reviews.inc.php'); ?>
+-->
+<vmod>
+  <name>Trustpilot Reviews - Homepage Box</name>
+  <version>1.0.0</version>
+  <author>Trustpilot Integration</author>
+
+  <file name="includes/templates/default.catalog/pages/index.inc.php">
+    <operation method="after" type="multiline" onerror="log">
+      <find><![CDATA[<?php include vmod::check(FS_DIR_APP . 'includes/boxes/box_latest_products.inc.php'); ?>]]></find>
+      <insert><![CDATA[<?php include vmod::check(FS_DIR_APP . 'includes/boxes/box_trustpilot_reviews.inc.php'); ?>]]></insert>
+    </operation>
+  </file>
+</vmod>
